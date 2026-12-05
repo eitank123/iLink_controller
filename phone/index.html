@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111114">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Room Light</title>
+<link rel="manifest" href="data:application/manifest+json,%7B%22name%22%3A%22Room%20Light%22%2C%22short_name%22%3A%22Light%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%23111114%22%2C%22theme_color%22%3A%22%23111114%22%7D">
+<style>
+  :root { --bg:#111114; --card:#1c1c21; --text:#f2f2f4; --muted:#8b8b95; --accent:#ffd36b; --glow:#ffd36b; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font-family:-apple-system,system-ui,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text);
+         padding:env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom)); max-width:480px; margin-inline:auto; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:18px 2px 8px; }
+  h1 { font-size:22px; margin:0; font-weight:650; }
+  .status { font-size:13px; color:var(--muted); display:flex; align-items:center; gap:6px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#555; }
+  .dot.on { background:#4ade80; box-shadow:0 0 8px #4ade80; }
+  .bulb { width:150px; height:150px; border-radius:50%; margin:18px auto; background:var(--glow);
+          box-shadow:0 0 60px 10px var(--glow); transition:background .2s, box-shadow .2s; opacity:.95; }
+  .bulb.off { background:#2a2a30; box-shadow:none; }
+  button { font:inherit; border:0; border-radius:14px; padding:14px; background:var(--card); color:var(--text); cursor:pointer; }
+  button:active { transform:scale(.97); }
+  button.primary { background:var(--accent); color:#1a1400; font-weight:650; width:100%; font-size:17px; }
+  .card { background:var(--card); border-radius:18px; padding:16px; margin-top:14px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 12px; font-weight:600; }
+  .row { display:flex; gap:10px; align-items:center; }
+  input[type=range] { width:100%; accent-color:var(--accent); height:32px; }
+  input[type=color] { width:56px; height:44px; border:0; padding:0; background:none; border-radius:10px; }
+  .swatches { display:grid; grid-template-columns:repeat(6,1fr); gap:10px; margin-top:12px; }
+  .sw { aspect-ratio:1; border-radius:50%; padding:0; border:2px solid transparent; }
+  .temps { display:grid; grid-template-columns:repeat(5,1fr); gap:8px; }
+  .temps button { padding:12px 0; font-size:15px; }
+  .fx { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .fx button { background:#26262c; }
+  .fx button.active { background:var(--accent); color:#1a1400; }
+  .power { width:72px; height:72px; border-radius:50%; display:block; margin:-4px auto 6px; font-size:30px; line-height:1;
+           background:var(--accent); color:#1a1400; box-shadow:0 4px 18px rgba(0,0,0,.4); }
+  .power.isoff { background:#2a2a30; color:var(--muted); }
+  #controls.dimmed .card { opacity:.45; }
+  .hidden { display:none !important; }
+  .note { font-size:13px; color:var(--muted); line-height:1.45; margin-top:12px; }
+  .err { color:#f87171; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Room Light</h1>
+  <div class="status"><span class="dot" id="dot"></span><span id="statusText">Not connected</span></div>
+</header>
+
+<div class="bulb off" id="bulb"></div>
+
+<button class="primary" id="connectBtn">Connect to bulb</button>
+<p class="note" id="msg"></p>
+
+<div id="controls" class="hidden">
+  <button class="power" id="powerBtn" aria-label="Turn light off">⏻</button>
+  <div class="card">
+    <h2>Color</h2>
+    <div class="row">
+      <input type="color" id="picker" value="#ff8a3d">
+      <input type="range" id="hue" min="0" max="359" value="25" aria-label="Hue">
+    </div>
+    <div class="swatches" id="swatches"></div>
+  </div>
+
+  <div class="card">
+    <h2>Brightness</h2>
+    <input type="range" id="bright" min="1" max="255" value="200" aria-label="Brightness">
+  </div>
+
+  <div class="card">
+    <h2>White</h2>
+    <div class="temps" id="temps"></div>
+  </div>
+
+  <div class="card">
+    <h2>Effects</h2>
+    <div class="fx">
+      <button id="blinkBtn">Blink red/blue</button>
+      <button id="flashBtn">Flash</button>
+      <button id="partyBtn">Color cycle</button>
+      <button id="stopBtn">Stop effect</button>
+    </div>
+  </div>
+
+  <button id="disconnectBtn" style="width:100%;margin-top:14px;color:var(--muted)">Disconnect</button>
+</div>
+
+<script>
+// ---- Protocol (same as light_commands.py) ----
+const CHAR_UUID = "0000a040-0000-1000-8000-00805f9b34fb";
+// Web Bluetooth only lets us open services we list up front; the a040 characteristic
+// is looked for inside each of these.
+const SERVICE_CANDIDATES = [0xa032, 0xa030, 0xa031, 0xa000, 0xa040, 0xfff0, 0xffe0, 0xffd0, 0xffe5, 0xae00, 0x1910, 0xfee7]
+  .map(n => "0000" + n.toString(16).padStart(4, "0") + "-0000-1000-8000-00805f9b34fb");
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(v)));
+const crc = bytes => (0xFF - (bytes.reduce((a, b) => a + b, 0) & 0xFF)) & 0xFF;
+const pkt = arr => { arr.push(crc(arr)); return new Uint8Array(arr); };
+const rgbPacket = (r, g, b) => pkt([0x55, 0xAA, 0x03, 0x08, 0x02, clamp(r,0,255), clamp(g,0,255), clamp(b,0,255)]);
+const whitePacket = lvl => pkt([0x55, 0xAA, 0x01, 0x08, 0x09, clamp(lvl,1,5)]);
+const brightPacket = v => pkt([0x55, 0xAA, 0x01, 0x08, 0x01, clamp(v,1,255)]);
+
+// ---- BLE ----
+let device = null, ch = null, busy = false, pending = null;
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function setStatus(text, on) { $("statusText").textContent = text; $("dot").classList.toggle("on", !!on); }
+function msg(text, isErr) { $("msg").textContent = text || ""; $("msg").classList.toggle("err", !!isErr); }
+
+async function rawWrite(bytes) {
+  if (!ch) return;
+  if (ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse) await ch.writeValueWithoutResponse(bytes);
+  else if (ch.writeValueWithResponse) await ch.writeValueWithResponse(bytes);
+  else await ch.writeValue(bytes);
+}
+// Coalesce rapid slider drags: only the latest packet waiting is sent.
+async function send(bytes) {
+  pending = bytes;
+  if (busy) return;
+  busy = true;
+  try {
+    while (pending) { const b = pending; pending = null; await rawWrite(b); await sleep(30); }
+  } catch (e) { msg("Write failed: " + e.message, true); }
+  busy = false;
+}
+
+async function connect() {
+  if (!navigator.bluetooth) {
+    msg("This browser can't use Bluetooth. On Android open this page in Chrome. On iPhone use the free \"Bluefy\" browser app (Safari doesn't support Bluetooth for websites).", true);
+    return;
+  }
+  try {
+    msg("");
+    device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: SERVICE_CANDIDATES });
+    device.addEventListener("gattserverdisconnected", onDisconnected);
+    setStatus("Connecting…");
+    const server = await device.gatt.connect();
+    ch = null;
+    for (const svc of await server.getPrimaryServices()) {
+      try { ch = await svc.getCharacteristic(CHAR_UUID); break; } catch (_) {}
+    }
+    if (!ch) throw new Error("Connected, but couldn't find the light's control channel (a040). Make sure you picked the bulb in the list, and that the iLink app isn't connected to it at the same time.");
+    try { localStorage.setItem("lastName", device.name || ""); } catch (_) {}
+    setStatus(device.name || "Connected", true);
+    $("connectBtn").classList.add("hidden");
+    $("controls").classList.remove("hidden");
+    $("bulb").classList.remove("off");
+  } catch (e) {
+    if (e.name !== "NotFoundError") msg(e.message, true);  // NotFoundError = user cancelled the picker
+    setStatus("Not connected");
+  }
+}
+
+function onDisconnected() {
+  ch = null; stopEffect();
+  setStatus("Disconnected");
+  $("connectBtn").classList.remove("hidden");
+  $("connectBtn").textContent = "Reconnect";
+  $("controls").classList.add("hidden");
+  $("bulb").classList.add("off");
+}
+
+// ---- UI ----
+function showGlow(css) { document.documentElement.style.setProperty("--glow", css); }
+function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
+function hslToHex(h, s = 100, l = 50) {
+  s /= 100; l /= 100;
+  const f = n => { const k = (n + h / 30) % 12; const c = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)); return Math.round(255 * c).toString(16).padStart(2, "0"); };
+  return "#" + f(0) + f(8) + f(4);
+}
+// Last thing shown, so "on" can restore it. Off = RGB 0,0,0 (no dedicated power command known).
+let lightOn = true, lastState = { kind: "white", level: 1 }, lastBright = 200;
+function setPower(on) {
+  stopEffect();
+  lightOn = on;
+  $("powerBtn").classList.toggle("isoff", !on);
+  $("powerBtn").ariaLabel = on ? "Turn light off" : "Turn light on";
+  $("controls").classList.toggle("dimmed", !on);
+  $("bulb").classList.toggle("off", !on);
+  if (!on) { send(rgbPacket(0, 0, 0)); return; }
+  if (lastState.kind === "rgb") { showGlow(lastState.hex); send(rgbPacket(...hexToRgb(lastState.hex))); }
+  else { showGlow(tempGlows[lastState.level - 1]); send(whitePacket(lastState.level)); setTimeout(() => send(brightPacket(lastBright)), 80); }
+}
+function markOn() { if (!lightOn) { lightOn = true; $("powerBtn").classList.remove("isoff"); $("controls").classList.remove("dimmed"); $("bulb").classList.remove("off"); } }
+$("powerBtn").onclick = () => setPower(!lightOn);
+
+function setColor(hex) {
+  stopEffect(); markOn(); lastState = { kind: "rgb", hex };
+  $("picker").value = hex; showGlow(hex);
+  send(rgbPacket(...hexToRgb(hex)));
+}
+
+$("picker").addEventListener("input", e => setColor(e.target.value));
+$("hue").addEventListener("input", e => setColor(hslToHex(+e.target.value)));
+$("bright").addEventListener("input", e => {
+  markOn(); lastBright = +e.target.value;
+  send(brightPacket(+e.target.value));
+  $("bulb").style.opacity = 0.25 + 0.75 * (+e.target.value / 255);
+});
+
+["#ff3b30","#ff9500","#ffcc00","#34c759","#00c7be","#007aff","#5856d6","#af52de","#ff2d55","#ff6b9a","#a0e7ff","#ffffff"]
+  .forEach(c => { const b = document.createElement("button"); b.className = "sw"; b.style.background = c; b.ariaLabel = c; b.onclick = () => setColor(c); $("swatches").appendChild(b); });
+
+const tempGlows = ["#ffb35c","#ffcb85","#ffe2b8","#f3f0ff","#d8e6ff"];
+[1,2,3,4,5].forEach(l => { const b = document.createElement("button"); b.textContent = l; b.onclick = () => { stopEffect(); markOn(); lastState = { kind: "white", level: l }; showGlow(tempGlows[l-1]); send(whitePacket(l)); }; $("temps").appendChild(b); });
+
+// ---- Effects (ported from main.py / screen_vibe_color.py) ----
+let fxRun = 0;
+function stopEffect() { fxRun++; document.querySelectorAll(".fx button").forEach(b => b.classList.remove("active")); }
+function startEffect(btn, fn) { stopEffect(); markOn(); const id = fxRun; btn.classList.add("active"); fn(() => id === fxRun).finally(() => btn.classList.remove("active")); }
+
+$("blinkBtn").onclick = e => startEffect(e.target, async alive => {
+  const end = Date.now() + 15000;
+  while (alive() && Date.now() < end) {
+    showGlow("#ff0000"); await send(rgbPacket(255,0,0)); await sleep(1000); if (!alive()) return;
+    showGlow("#0000ff"); await send(rgbPacket(0,0,255)); await sleep(1000);
+  }
+  if (alive()) { showGlow(tempGlows[0]); send(whitePacket(1)); }
+});
+$("flashBtn").onclick = e => startEffect(e.target, async alive => {
+  showGlow("#ff0000"); await send(rgbPacket(255,0,0)); await sleep(200);
+  showGlow(tempGlows[0]); await send(whitePacket(1)); await sleep(1500);
+  for (const v of [128, 64, 10]) { if (!alive()) return; await send(brightPacket(v)); await sleep(300); }
+});
+$("partyBtn").onclick = e => startEffect(e.target, async alive => {
+  let h = 0;
+  while (alive()) { const hex = hslToHex(h); showGlow(hex); await send(rgbPacket(...hexToRgb(hex))); h = (h + 6) % 360; await sleep(120); }
+});
+$("stopBtn").onclick = stopEffect;
+
+$("connectBtn").onclick = connect;
+$("disconnectBtn").onclick = () => { stopEffect(); device && device.gatt.connected && device.gatt.disconnect(); };
+
+if (!navigator.bluetooth) msg("Heads-up: this browser has no Bluetooth support. Use Chrome on Android, or the Bluefy app on iPhone.");
+</script>
+</body>
+</html>
